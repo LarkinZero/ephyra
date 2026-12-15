@@ -70,6 +70,7 @@ import dev.jdtech.jellyfin.domain.playback.rule.seriesTrackChoice
 import dev.jdtech.jellyfin.http.MediaHttpClient
 import dev.jdtech.jellyfin.player.core.domain.models.PlayerChapter
 import dev.jdtech.jellyfin.player.core.domain.models.PlayerItem
+import dev.jdtech.jellyfin.player.core.domain.models.PlayerStreamInfo
 import dev.jdtech.jellyfin.player.core.domain.models.ServerAudioTrack
 import dev.jdtech.jellyfin.player.core.domain.models.SubtitleSyncCue
 import dev.jdtech.jellyfin.player.core.domain.models.Trickplay
@@ -125,6 +126,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -194,6 +196,8 @@ constructor(
         )
     val uiState = _uiState.asStateFlow()
 
+    private var playbackInfoJob: Job? = null
+
     /**
      * CE (#126, ADR 0004): position, duration and play state, updated every [PROGRESS_TICK_MS]
      * while something collects it (the TV player). Phone doesn't collect it, so there it never
@@ -226,7 +230,12 @@ constructor(
     private val eventsChannel = Channel<PlayerEvents>(Channel.BUFFERED)
     val eventsChannelFlow = eventsChannel.receiveAsFlow()
 
+    val isAlwaysTranscodeEnabled
+        get() = playerSettings.alwaysTranscode
+
     data class UiState(
+        val playbackInfo: PlaybackDebugInfo? = null,
+        val playbackInfoVisible: Boolean = false,
         /** The item currently loaded in the player. `null` until the first transition fires. */
         val currentItemId: ItemId?,
         val currentItemTitle: String,
@@ -1716,6 +1725,111 @@ constructor(
         displayRefreshRateManager.detachWindow()
         releasePlayer()
     }
+
+    /** Show a live diagnostics panel and poll Jellyfin only while it is visible. */
+    fun setPlaybackInfoVisible(visible: Boolean) {
+        _uiState.update { it.copy(playbackInfoVisible = visible) }
+        playbackInfoJob?.cancel()
+        playbackInfoJob = null
+        if (!visible) {
+            _uiState.update { it.copy(playbackInfo = null) }
+            return
+        }
+        playbackInfoJob = viewModelScope.launch {
+            while (isActive) {
+                refreshPlaybackInfoSnapshot()
+                delay(2_000)
+            }
+        }
+    }
+
+    private suspend fun refreshPlaybackInfoSnapshot() {
+        if (!_uiState.value.playbackInfoVisible) return
+        val item = currentPlayerItem() ?: return
+        val video = selectedFormat(C.TRACK_TYPE_VIDEO)
+        val audio = selectedFormat(C.TRACK_TYPE_AUDIO)
+        val transcode =
+            if (item.mediaSourceUri.startsWith("http"))
+                try {
+                    media.transcodeStats(item.itemId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.d(e, "Playback diagnostics unavailable")
+                    null
+                }
+            else null
+        if (currentPlayerItem() != item) return
+        val playbackMethod =
+            when {
+                item.isTranscoded ||
+                    (transcode != null && (!transcode.isVideoDirect || !transcode.isAudioDirect)) ->
+                    PlaybackMethod.TRANSCODE
+                item.mediaSourceUri.startsWith("file:") || item.mediaSourceUri.startsWith("/") ->
+                    PlaybackMethod.LOCAL_FILE
+                else -> PlaybackMethod.DIRECT_PLAY
+            }
+        val outputVideo =
+            PlaybackTrackInfo(
+                codec = transcode?.videoCodec ?: video?.let(::formatCodec),
+                width = transcode?.width?.takeIf { it > 0 } ?: video?.width?.takeIf { it > 0 },
+                height = transcode?.height?.takeIf { it > 0 } ?: video?.height?.takeIf { it > 0 },
+                bitrate = video?.bitrate?.takeIf { it > 0 },
+                frameRate = video?.frameRate?.takeIf { it > 0f && it.isFinite() },
+            )
+        val outputAudio =
+            PlaybackTrackInfo(
+                codec = transcode?.audioCodec ?: audio?.let(::formatCodec),
+                bitrate = audio?.bitrate?.takeIf { it > 0 },
+                channels = audio?.channelCount?.takeIf { it > 0 }?.let { "$it ch" },
+                sampleRate = audio?.sampleRate?.takeIf { it > 0 },
+            )
+        val info =
+            PlaybackDebugInfo(
+                playbackMethod = playbackMethod,
+                originalContainer = item.originalContainer,
+                originalVideo =
+                    item.originalVideo?.toPlaybackTrackInfo()
+                        ?: outputVideo.takeIf { playbackMethod != PlaybackMethod.TRANSCODE },
+                originalAudio =
+                    item.originalAudio?.toPlaybackTrackInfo()
+                        ?: outputAudio.takeIf { playbackMethod != PlaybackMethod.TRANSCODE },
+                outputContainer =
+                    transcode?.container
+                        ?: if (item.isTranscoded) "HLS" else item.originalContainer,
+                outputVideo = outputVideo,
+                outputAudio = outputAudio,
+                streamBitrate = transcode?.bitrate?.takeIf { it > 0 } ?: item.transcodeBitrate,
+                transcodeFrameRate = transcode?.framerate?.takeIf { it > 0f && it.isFinite() },
+                hardwareAcceleration = transcode?.hardwareAccelerationType,
+            )
+        _uiState.update { if (it.playbackInfoVisible) it.copy(playbackInfo = info) else it }
+    }
+
+    private fun selectedFormat(trackType: Int): Format? =
+        player.currentTracks.groups
+            .firstOrNull { group ->
+                group.type == trackType && (0 until group.length).any(group::isTrackSelected)
+            }
+            ?.let { group ->
+                (0 until group.length)
+                    .firstOrNull(group::isTrackSelected)
+                    ?.let(group::getTrackFormat)
+            }
+
+    private fun formatCodec(format: Format): String? =
+        format.codecs?.takeIf { it.isNotBlank() } ?: format.sampleMimeType?.substringAfterLast('/')
+
+    private fun PlayerStreamInfo.toPlaybackTrackInfo() =
+        PlaybackTrackInfo(
+            codec = codec,
+            width = width,
+            height = height,
+            bitrate = bitrate,
+            frameRate = frameRate,
+            channels = channelLayout,
+            sampleRate = sampleRate,
+        )
 
     private fun currentPlayerItem(): PlayerItem? = items.firstOrNull {
         it.itemId.asString() == player.currentMediaItem?.mediaId

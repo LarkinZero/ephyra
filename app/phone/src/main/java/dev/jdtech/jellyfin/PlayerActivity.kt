@@ -72,6 +72,7 @@ import dev.jdtech.jellyfin.player.local.PlaybackSessionStore
 import dev.jdtech.jellyfin.player.local.R as PlayerR
 import dev.jdtech.jellyfin.player.local.presentation.PlayerEvents
 import dev.jdtech.jellyfin.player.local.presentation.PlayerViewModel
+import dev.jdtech.jellyfin.player.local.presentation.toSections
 import dev.jdtech.jellyfin.presentation.player.ChapterListDialogFragment
 import dev.jdtech.jellyfin.presentation.player.PlayerEpisodeSheet
 import dev.jdtech.jellyfin.presentation.player.PlayerQualityPicker
@@ -757,6 +758,8 @@ class PlayerActivity : BasePlayerActivity() {
         val sleepTimerRemaining =
             binding.playerView.findViewById<TextView>(R.id.sleep_timer_remaining)
         val qualityButton = binding.playerView.findViewById<ImageButton>(R.id.btn_quality)
+        val playbackInfoButton =
+            binding.playerView.findViewById<ImageButton>(R.id.btn_playback_info)
         skipSegmentButton = binding.playerView.findViewById(R.id.btn_skip_segment)
         // CE (#523): the skip button can appear while the episode sheet is open, and never shows
         // under it; the other controls can move under it or away, when the window is resized.
@@ -837,7 +840,6 @@ class PlayerActivity : BasePlayerActivity() {
 
                 launch {
                     viewModel.uiState.collect { uiState ->
-                        Timber.d("$uiState")
                         uiState.apply {
                             // Title
                             videoNameTextView.text = currentItemTitle
@@ -851,6 +853,21 @@ class PlayerActivity : BasePlayerActivity() {
                                 binding.playerView.showController()
                             }
                             binding.connectionLost.isVisible = waitingForNetwork
+                            binding.playbackInfoPanel.isVisible = playbackInfoVisible
+                            val infoSections = playbackInfo?.toSections(this@PlayerActivity)
+                            binding.playbackInfoLoading.isVisible = infoSections == null
+                            binding.playbackInfoOriginalContent.isVisible = infoSections != null
+                            binding.playbackInfoOutputContent.isVisible = infoSections != null
+                            binding.playbackInfoOriginalContent.text =
+                                infoSections?.getOrNull(0)?.rows?.joinToString("\n") {
+                                    (label, value) ->
+                                    "$label: $value"
+                                }
+                            binding.playbackInfoOutputContent.text =
+                                infoSections?.getOrNull(1)?.rows?.joinToString("\n") {
+                                    (label, value) ->
+                                    "$label: $value"
+                                }
 
                             // Media segment (#271)
                             currentSegment?.let { segment ->
@@ -1059,6 +1076,7 @@ class PlayerActivity : BasePlayerActivity() {
 
         lockButton.setOnClickListener {
             closeEpisodeSheet(animate = false)
+            viewModel.setPlaybackInfoVisible(false)
             exoPlayerControlView.visibility = View.GONE
             lockedLayout.visibility = View.VISIBLE
             isControlsLocked = true
@@ -1095,6 +1113,13 @@ class PlayerActivity : BasePlayerActivity() {
         sleepTimerButton.setOnClickListener {
             SleepTimerDialogFragment().show(supportFragmentManager, "sleeptimerdialog")
         }
+
+        playbackInfoButton.setOnClickListener {
+            val visible = !viewModel.uiState.value.playbackInfoVisible
+            viewModel.setPlaybackInfoVisible(visible)
+            if (visible) binding.playerView.showController()
+        }
+        binding.playbackInfoClose.setOnClickListener { viewModel.setPlaybackInfoVisible(false) }
 
         qualityButton.setOnClickListener { showQualityPicker() }
 
@@ -1147,6 +1172,7 @@ class PlayerActivity : BasePlayerActivity() {
                             FindroidTheme(darkTheme = true) {
                                 PlayerQualityPicker(
                                     selectedBitrate = viewModel.maxBitrate,
+                                    alwaysTranscode = viewModel.isAlwaysTranscodeEnabled,
                                     nowPlaying = viewModel::nowPlaying,
                                     onSelect = { bitrate ->
                                         viewModel.selectMaxBitrate(bitrate)
@@ -1702,6 +1728,7 @@ class PlayerActivity : BasePlayerActivity() {
         when (isInPictureInPictureMode) {
             true -> {
                 dismissQualityPicker()
+                viewModel.setPlaybackInfoVisible(false)
                 binding.playerView.useController = false
                 skipSegmentButton.isVisible = false
 

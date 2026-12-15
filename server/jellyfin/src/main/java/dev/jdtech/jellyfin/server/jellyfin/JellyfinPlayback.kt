@@ -8,6 +8,8 @@ import dev.jdtech.jellyfin.domain.common.model.MediaSourceId
 import dev.jdtech.jellyfin.domain.common.model.asString
 import dev.jdtech.jellyfin.domain.playback.model.PlaybackTarget
 import dev.jdtech.jellyfin.domain.playback.model.PlayerEngineId
+import dev.jdtech.jellyfin.domain.playback.model.TranscodeStats
+import dev.jdtech.jellyfin.domain.playback.model.VideoResolution
 import dev.jdtech.jellyfin.domain.playback.port.PlaybackPort
 import dev.jdtech.jellyfin.domain.playback.port.PlaybackReport
 import dev.jdtech.jellyfin.domain.playback.port.PlaybackRequest
@@ -44,6 +46,29 @@ class JellyfinPlayback(
     private suspend fun <T> call(block: suspend CoroutineScope.() -> T): T =
         api.pinnedCall(pin, block)
 
+    override suspend fun transcodeStats(itemId: ItemId): TranscodeStats? = call {
+        val user = api.currentUserId
+        api.sessionApi
+            .getSessions(deviceId = api.api.deviceInfo.id, activeWithinSeconds = 30)
+            .content
+            .firstOrNull { it.userId == user && it.nowPlayingItem?.id == itemId.toUuid() }
+            ?.transcodingInfo
+            ?.let {
+                TranscodeStats(
+                    it.videoCodec,
+                    it.audioCodec,
+                    it.width,
+                    it.height,
+                    it.container,
+                    it.bitrate,
+                    it.framerate,
+                    it.hardwareAccelerationType?.toString(),
+                    it.isVideoDirect,
+                    it.isAudioDirect,
+                )
+            }
+    }
+
     override suspend fun sources(request: PlaybackRequest): List<ItemSource> = call {
         val playbackInfo =
             api.mediaInfoApi
@@ -57,12 +82,19 @@ class JellyfinPlayback(
                 ?.takeIf { it.isNotBlank() }
                 ?.takeIf { request.target !is PlaybackTarget.Download }
         playbackInfo.mediaSources.map {
-            val source =
+            val raw =
                 if (request.target is PlaybackTarget.CastReceiver) {
                     it.toReceiverSource(api.mapperContext(), request.itemId, api.api.accessToken)
                 } else {
                     it.toItemSource(api.mapperContext(), request.itemId, request.includePath)
                 }
+            val size = VideoResolution.resolution(request.maxBitrate)
+            val source =
+                if (
+                    raw.transcoded && size != null && request.target !is PlaybackTarget.CastReceiver
+                )
+                    raw.copy(path = raw.path.withResolution(size))
+                else raw
             if (source.transcoded && playSessionId != null) {
                 source.copy(playSessionId = playSessionId)
             } else {
@@ -86,19 +118,34 @@ class JellyfinPlayback(
                 // DV decoder (JellyfinDeviceProfiles.profileFor). A cap transcodes files above it;
                 // files below it still direct-play. mpv's plain profile has no transcoding
                 // profiles, so a cap switches it to the variant that carries the HLS fallback.
-                val deviceProfile =
+                val baseProfile =
                     deviceProfiles.profileFor(
                         target,
-                        bitrateCapped = capped,
+                        bitrateCapped = capped || target.alwaysTranscode,
                         decoders = request.decoders,
                     )
-                val enableTranscoding = target.engine != PlayerEngineId.MPV || capped
+                val force = target.alwaysTranscode
+                val codec = if (target.transcodeVideoCodec == "hevc") "hevc" else "h264"
+                val deviceProfile =
+                    baseProfile.copy(
+                        directPlayProfiles =
+                            if (force) emptyList() else baseProfile.directPlayProfiles,
+                        transcodingProfiles =
+                            baseProfile.transcodingProfiles.map { profile ->
+                                if (profile.videoCodec.isNullOrEmpty()) profile
+                                else if (force || codec == "hevc") profile.copy(videoCodec = codec)
+                                else profile
+                            },
+                    )
+                val enableTranscoding = force || target.engine != PlayerEngineId.MPV || capped
                 PlaybackInfoDto(
                     userId = api.currentUserId,
                     deviceProfile = deviceProfile,
                     maxStreamingBitrate = maxBitrate ?: deviceProfile.maxStreamingBitrate,
                     enableTranscoding = enableTranscoding,
-                    allowVideoStreamCopy = true,
+                    enableDirectPlay = if (force) false else null,
+                    enableDirectStream = if (force) false else null,
+                    allowVideoStreamCopy = !force,
                     allowAudioStreamCopy = true,
                     autoOpenLiveStream = enableTranscoding,
                     // CE (#580): the server ignores the index without the source's id.
@@ -252,3 +299,15 @@ internal fun trickplayVersion(itemId: ItemId, mediaSourceId: MediaSourceId?): UU
 /** CE (#599): Transcode with the transcode's play session, else DirectPlay (see PlaySessions). */
 private fun PlaybackReport.playMethod(): PlayMethod =
     if (transcoded) PlayMethod.TRANSCODE else PlayMethod.DIRECT_PLAY
+
+internal fun String.withResolution(size: VideoResolution): String {
+    val base = substringBefore('?')
+    val query =
+        substringAfter('?', "").split('&').filter {
+            it.isNotEmpty() &&
+                it.substringBefore('=').lowercase() !in setOf("maxwidth", "maxheight")
+        }
+    return base +
+        "?" +
+        (query + listOf("MaxWidth=${size.width}", "MaxHeight=${size.height}")).joinToString("&")
+}

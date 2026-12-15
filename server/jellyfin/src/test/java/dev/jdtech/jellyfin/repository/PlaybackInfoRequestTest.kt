@@ -99,6 +99,32 @@ class PlaybackInfoRequestTest {
     private var engine = PlayerEngineId.EXOPLAYER
     private var maxBitrate: Int? = null
 
+    @Test
+    fun forcedHevcOnMpv() = runBlocking {
+        repository.getPlaybackSources(
+            itemId,
+            PlaybackTarget.LocalPlayer(PlayerEngineId.MPV, true, true, "hevc"),
+            mediaSourceId = null,
+            audioStreamIndex = null,
+            maxBitrate = null,
+        )
+        val decision = sentDecision()
+        assertEquals("false", decision.enableDirectPlay)
+        assertEquals("false", decision.allowVideoStreamCopy)
+        assertEquals("true", decision.enableTranscoding)
+        assertEquals(0, decision.directPlayProfiles)
+        val profile =
+            server.requests
+                .single { it.path.endsWith("/PlaybackInfo") }
+                .json()
+                .getValue("DeviceProfile")
+                .jsonObject
+        assertEquals(
+            "hevc",
+            profile.getValue("TranscodingProfiles").jsonArray.first().jsonObject.value("VideoCodec"),
+        )
+    }
+
     private fun mpv() {
         engine = PlayerEngineId.MPV
     }

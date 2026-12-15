@@ -11,6 +11,7 @@ import dev.jdtech.jellyfin.domain.catalog.model.Episode
 import dev.jdtech.jellyfin.domain.catalog.model.Item
 import dev.jdtech.jellyfin.domain.catalog.model.ItemKind
 import dev.jdtech.jellyfin.domain.catalog.model.ItemSource
+import dev.jdtech.jellyfin.domain.catalog.model.MediaStream
 import dev.jdtech.jellyfin.domain.catalog.model.MediaStreamType
 import dev.jdtech.jellyfin.domain.catalog.model.Playable
 import dev.jdtech.jellyfin.domain.common.model.ItemId
@@ -19,6 +20,7 @@ import dev.jdtech.jellyfin.domain.playback.rule.StoredChoice
 import dev.jdtech.jellyfin.player.core.domain.models.ExternalSubtitle
 import dev.jdtech.jellyfin.player.core.domain.models.PlayerChapter
 import dev.jdtech.jellyfin.player.core.domain.models.PlayerItem
+import dev.jdtech.jellyfin.player.core.domain.models.PlayerStreamInfo
 import dev.jdtech.jellyfin.player.core.domain.models.ServerAudioTrack
 import dev.jdtech.jellyfin.player.core.domain.models.TrickplayInfo
 import dev.jdtech.jellyfin.player.local.mapping.subtitleFiles
@@ -193,12 +195,32 @@ internal constructor(
                 }
                 else -> null
             }
+        val originalVideo =
+            mediaSource.mediaStreams
+                .firstOrNull { it.type == MediaStreamType.VIDEO }
+                ?.toPlayerStreamInfo()
+        val originalAudio =
+            mediaSource.mediaStreams
+                .firstOrNull {
+                    it.type == MediaStreamType.AUDIO &&
+                        it.index == mediaSource.defaultAudioStreamIndex
+                }
+                .let {
+                    it
+                        ?: mediaSource.mediaStreams.firstOrNull { s ->
+                            s.type == MediaStreamType.AUDIO
+                        }
+                }
+                ?.toPlayerStreamInfo()
         return PlayerItem(
             name = name,
             itemId = id,
             mediaSourceId = mediaSource.id,
             mediaSourceUri = stream.url,
             isTranscoded = stream.transcoded,
+            originalContainer = mediaSource.container,
+            originalVideo = originalVideo,
+            originalAudio = originalAudio,
             playSessionId = stream.playSessionId,
             streamCap = stream.cap,
             sourceBitrate =
@@ -251,4 +273,15 @@ internal constructor(
             )
         }
     }
+
+    private fun MediaStream.toPlayerStreamInfo() =
+        PlayerStreamInfo(
+            codec = codec,
+            width = width,
+            height = height,
+            bitrate = bitRate,
+            frameRate = frameRate,
+            channelLayout = channelLayout,
+            sampleRate = sampleRate,
+        )
 }

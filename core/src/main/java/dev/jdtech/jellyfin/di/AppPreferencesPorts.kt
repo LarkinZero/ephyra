@@ -130,6 +130,12 @@ class AppPreferencesPlayerSettings @Inject constructor(private val preferences: 
     override val matchRefreshRate: Boolean
         get() = preferences.getValue(preferences.playerTvMatchRefreshRate)
 
+    override val alwaysTranscode
+        get() = preferences.getValue(preferences.playerAlwaysTranscode)
+
+    override val transcodeVideoCodec
+        get() = preferences.getValue(preferences.playerTranscodeVideoCodec)
+
     override val directPlayDolbyVision: Boolean
         get() = preferences.getValue(preferences.playerDirectPlayDolbyVision)
 

@@ -25,6 +25,12 @@ interface PlayerSettings {
     val matchRefreshRate: Boolean
 
     /** Whether ExoPlayer direct-plays the Dolby Vision profiles the device says it supports. */
+    val alwaysTranscode: Boolean
+        get() = false
+
+    val transcodeVideoCodec: String
+        get() = "h264"
+
     val directPlayDolbyVision: Boolean
 
     /**

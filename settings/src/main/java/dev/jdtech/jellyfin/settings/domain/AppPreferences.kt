@@ -116,6 +116,11 @@ class AppPreferences @Inject constructor(val sharedPreferences: SharedPreference
     // ExoPlayer direct-plays the Dolby Vision profiles the device's decoders and
     // display advertise. They can advertise DV and still give a bad picture, so
     // this can hand DV back to the server. mpv always direct-plays.
+    // Online HLS transcode target. HEVC saves bandwidth when supported by the server/client.
+    val playerTranscodeVideoCodec = Preference("pref_player_transcode_video_codec", "h264")
+    // Ask Jellyfin to transcode every online item, even when the device could direct-play it.
+    val playerAlwaysTranscode = Preference("pref_player_always_transcode", false)
+
     val playerDirectPlayDolbyVision = Preference("pref_player_direct_play_dovi", true)
 
     // Player - mpv

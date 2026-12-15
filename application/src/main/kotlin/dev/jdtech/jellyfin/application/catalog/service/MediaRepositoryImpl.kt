@@ -222,6 +222,8 @@ class MediaRepositoryImpl(
                     "No authenticated user. userId is null — session may have expired."
                 )
 
+    override suspend fun transcodeStats(itemId: ItemId) = server.playback.transcodeStats(itemId)
+
     override suspend fun getServerInfo(): ServerInfo = server.info.serverInfo()
 
     override suspend fun getUserViews(): List<Library> = server.itemLists.userViews()

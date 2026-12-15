@@ -19,8 +19,12 @@ sealed interface PlaybackTarget {
      * A player on this device. [directPlayDolbyVision] is whether the user lets Dolby Vision
      * direct-play where the decoders and the display allow it.
      */
-    data class LocalPlayer(val engine: PlayerEngineId, val directPlayDolbyVision: Boolean) :
-        PlaybackTarget
+    data class LocalPlayer(
+        val engine: PlayerEngineId,
+        val directPlayDolbyVision: Boolean,
+        val alwaysTranscode: Boolean = false,
+        val transcodeVideoCodec: String = "h264",
+    ) : PlaybackTarget
 
     /** A download. [transcodeDolbyVision] routes Dolby Vision through a transcode. */
     data class Download(val transcodeDolbyVision: Boolean) : PlaybackTarget

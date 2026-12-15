@@ -7,6 +7,7 @@ import dev.jdtech.jellyfin.domain.common.model.ItemId
 import dev.jdtech.jellyfin.domain.common.model.MediaSourceId
 import dev.jdtech.jellyfin.domain.playback.model.DeviceDecoders
 import dev.jdtech.jellyfin.domain.playback.model.PlaybackTarget
+import dev.jdtech.jellyfin.domain.playback.model.TranscodeStats
 import dev.jdtech.jellyfin.domain.userdata.model.ResumeThresholds
 
 /** What to ask the server for the sources of [itemId] (#757). */
@@ -58,6 +59,8 @@ data class PlaybackReport(
  * other exception, such as a reset connection, leaves as it is, as with [ItemPort].
  */
 interface PlaybackPort {
+    suspend fun transcodeStats(itemId: ItemId): TranscodeStats? = null
+
     /**
      * The server's sources for [request], with finished URLs. `ItemSource.transcoded` and
      * `.playSessionId` say what the server chose; a download's sources carry no play session.

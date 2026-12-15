@@ -119,6 +119,16 @@ features:
     title: Change the video quality while playing
     text: The player says what plays now, the original or a copy the server converts, with its size and bitrate.
     on: [phone, tablet]
+  - id: playback-diagnostics
+    area: playback
+    title: Live playback information
+    text: Compare the original media with the current stream and see server transcoding statistics when available.
+    on: [phone, tablet, tv]
+  - id: transcode-preferences
+    area: playback
+    title: Choose H.264 or HEVC and optionally force video transcoding
+    text: Quality limits also cap the resolution of converted video.
+    on: [phone, tablet, tv]
   - id: quality-default
     area: playback
     title: A default streaming quality per network

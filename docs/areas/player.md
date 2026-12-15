@@ -12,6 +12,12 @@ Status: works on both engines, phone and TV. As of 2026-11-29. Trickplay preview
 - `onMediaItemTransition` in `PlayerViewModel.kt` takes the item before it waits for the previous item's stop, and hands it with its `ItemTransition` to `PlaybackReporter.onTransitionHandled`, which drops it when a switch came meanwhile (#890).
 - What plays now (#1016): the phone's quality dialog has a line such as "Converted by the server · 720p · up to 4 Mbps". `NowPlaying.of` decides it from the `PlayerItem` (`isTranscoded`, `streamCap`, `sourceBitrate`, `transcodeBitrate`) and the decoded video size (`player.videoSize`: ExoPlayer's, mpv's `width`/`height`), read by `PlayerViewModel.nowPlaying()`; the dialog reads it again every second.
 
+## Transcoding and diagnostics
+
+`ResolvePlayback.localTarget` carries the codec preference and forced conversion flag for both local engines. The network still determines the bitrate. Forced conversion disables direct play, direct streaming and video copying. Download and Cast profiles keep their own codec rules. For playback and download transcodes, `JellyfinPlayback` adds the dimensions from `VideoResolution` to the URL. Direct play keeps the source resolution.
+
+The phone and TV panels share `PlayerViewModel.setPlaybackInfoVisible`. While open, the panel samples tracks every two seconds and requests session statistics for online streams. The server may deny session access, in which case the panel keeps the locally available information.
+
 ## What it does
 
 ExoPlayer is the default engine, mpv the other (`AppPreferences.playerBackend`, which `PlayerViewModel` reads through `PlayerSettings.backend`, #969); `EngineModule` binds both. `PlayQueue` builds the queue of a movie or an episode series, `PlaylistManager` turns its items into `PlayerItem`s, and `NeighbourLoader` adds the neighbours to the player's playlist once the item is ready. `ResolvePlayback` asks the server how to play (direct, a transcode under the chosen cap, or a finished download). A version, quality or audio switch asks for the whole queue again and swaps it in (`StreamSwitches`, `rebuildQueue`; the latest switch wins, #726). `PlaybackService` keeps the media session; with background audio on, `PlaybackSessionStore` keeps the view model alive without the activity. `NetworkRecovery` waits for the network when a stream breaks (#450); `DisplayRefreshRateManager` votes for a refresh rate (#338).

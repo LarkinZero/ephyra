@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.first
 @Composable
 internal fun PlayerQualityPicker(
     selectedBitrate: Int,
+    alwaysTranscode: Boolean = false,
     nowPlaying: () -> NowPlaying?,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
@@ -87,7 +88,11 @@ internal fun PlayerQualityPicker(
             }
         }
 
-    val title = stringResource(R.string.select_video_quality)
+    val title =
+        stringResource(
+            if (alwaysTranscode) R.string.select_transcode_quality
+            else R.string.select_video_quality
+        )
     val initialFocus = remember { FocusRequester() }
     val focusIndex = VideoQualities.bitrates.indexOf(selectedBitrate).coerceAtLeast(0)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = focusIndex)
@@ -164,7 +169,10 @@ internal fun PlayerQualityPicker(
                             Text(
                                 text =
                                     VideoQualities.label(bitrate)
-                                        ?: stringResource(R.string.video_quality_original),
+                                        ?: stringResource(
+                                            if (alwaysTranscode) R.string.video_quality_no_limit
+                                            else R.string.video_quality_original
+                                        ),
                                 modifier =
                                     Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
                                 style = MaterialTheme.typography.bodyLarge,

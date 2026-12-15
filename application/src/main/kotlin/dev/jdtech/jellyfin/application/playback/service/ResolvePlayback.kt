@@ -38,6 +38,8 @@ class ResolvePlayback(
         PlaybackTarget.LocalPlayer(
             engine = PlayerEngineId.fromPreference(settings.backend) ?: PlayerEngineId.EXOPLAYER,
             directPlayDolbyVision = settings.directPlayDolbyVision,
+            alwaysTranscode = settings.alwaysTranscode,
+            transcodeVideoCodec = settings.transcodeVideoCodec,
         )
 
     /**

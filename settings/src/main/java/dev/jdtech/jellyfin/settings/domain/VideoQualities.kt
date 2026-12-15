@@ -1,5 +1,7 @@
 package dev.jdtech.jellyfin.settings.domain
 
+import dev.jdtech.jellyfin.domain.playback.model.VideoResolution
+
 /**
  * The bitrate ladder offered by quality selectors (player streaming quality and download quality),
  * taken from jellyfin-web's quality options. 0 = no cap: the server uses the original file whenever
@@ -26,7 +28,13 @@ object VideoQualities {
      * Display label for a ladder rung, or null for the 0 ("original") rung — callers localize that
      * one themselves.
      */
-    fun label(bitrate: Int): String? =
+    fun label(bitrate: Int): String? {
+        val size = VideoResolution.resolution(bitrate) ?: return null
+        val name = if (size.height == 2160) "4K" else "${size.height}p"
+        return "$name - ${bitrateLabel(bitrate)}"
+    }
+
+    private fun bitrateLabel(bitrate: Int): String? =
         when (bitrate) {
             120_000_000 -> "120 Mbps"
             80_000_000 -> "80 Mbps"

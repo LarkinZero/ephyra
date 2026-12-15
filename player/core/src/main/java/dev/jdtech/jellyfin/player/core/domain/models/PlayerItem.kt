@@ -49,6 +49,9 @@ data class PlayerItem(
      */
     val audioTracks: List<ServerAudioTrack> = emptyList(),
     val audioStreamIndex: Int? = null,
+    val originalContainer: String? = null,
+    val originalVideo: PlayerStreamInfo? = null,
+    val originalAudio: PlayerStreamInfo? = null,
     val parentIndexNumber: Int? = null,
     val indexNumber: Int? = null,
     val indexNumberEnd: Int? = null,
@@ -63,4 +66,15 @@ data class PlayerItem(
     val seasonId: ItemId? = null,
     /** Server URL, or a path relative to filesDir for downloaded items. */
     val artworkUri: Uri? = null,
+) : Parcelable
+
+@Parcelize
+data class PlayerStreamInfo(
+    val codec: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val bitrate: Int? = null,
+    val frameRate: Float? = null,
+    val channelLayout: String? = null,
+    val sampleRate: Int? = null,
 ) : Parcelable

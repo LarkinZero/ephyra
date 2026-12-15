@@ -5,6 +5,7 @@ import dev.jdtech.jellyfin.domain.catalog.model.Segment
 import dev.jdtech.jellyfin.domain.common.model.ItemId
 import dev.jdtech.jellyfin.domain.common.model.MediaSourceId
 import dev.jdtech.jellyfin.domain.playback.model.PlaybackTarget
+import dev.jdtech.jellyfin.domain.playback.model.TranscodeStats
 
 /**
  * #967: what is played or downloaded of an item besides its metadata: its sources, its segments,
@@ -12,6 +13,8 @@ import dev.jdtech.jellyfin.domain.playback.model.PlaybackTarget
  * download's copy is used when there is one.
  */
 interface PlaybackMedia {
+    suspend fun transcodeStats(itemId: ItemId): TranscodeStats? = null
+
     /**
      * Resolves the sources for downloading an item. Always asks for the original file, except —
      * when [transcodeDolbyVision] is set — Dolby Vision files, which the server then transcodes to
