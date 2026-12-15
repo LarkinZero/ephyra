@@ -340,7 +340,7 @@ class PlayerInvariantsTest {
         val callback =
             Regex("""override fun onPlayWhenReadyChanged\([\s\S]*?\n    }""").find(viewModel)
         assertTrue(callback != null, message = "PlayerViewModel.onPlayWhenReadyChanged not found")
-        // In the branch that is not the end of an item, not only in the sleep timer's path there.
+        // A pause in the middle of an item must also reach the server.
         assertTrue(
             Regex("""\n {8}} else \{[\s\S]*?\n {12}updatePlaybackProgress\(\)\n {8}}""")
                 .containsMatchIn(callback!!.value),
@@ -491,13 +491,11 @@ class PlayerInvariantsTest {
                 "endOfItem.atOutroSkip(",
                 "endOfItem.afterOutroUpNext(",
                 "endOfItem.outroTarget(",
-                "endOfItem.resumeAfterSleepTimer(",
             )) {
             assertTrue(viewModel.contains(step), message = "PlayerViewModel must call $step")
         }
         for (decision in
             listOf(
-                "sleepTimer.stopsAtEndOfItem",
                 "upNextCountdown.isCancelled(",
                 "upNextCountdown.update(",
                 "stillWatchingTracker.onAutoAdvance(",

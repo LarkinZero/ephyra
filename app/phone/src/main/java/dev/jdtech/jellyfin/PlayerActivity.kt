@@ -14,7 +14,6 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
-import android.text.format.DateUtils
 import android.util.Rational
 import android.util.TypedValue
 import android.view.InputDevice
@@ -37,10 +36,14 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.viewModels
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.res.stringResource
 import androidx.core.view.children
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
@@ -56,16 +59,13 @@ import androidx.media3.ui.PlayerView
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowMetricsCalculator
-import com.google.android.material.color.MaterialColors
 import dagger.hilt.android.AndroidEntryPoint
-import dev.jdtech.jellyfin.core.R as CoreR
 import dev.jdtech.jellyfin.core.presentation.ephyra.EphyraMotion
 import dev.jdtech.jellyfin.core.presentation.spoiler.LocalSpoilers
 import dev.jdtech.jellyfin.core.presentation.spoiler.Spoilers
 import dev.jdtech.jellyfin.databinding.ActivityPlayerBinding
 import dev.jdtech.jellyfin.domain.common.model.toItemId
 import dev.jdtech.jellyfin.domain.common.model.toMediaSourceId
-import dev.jdtech.jellyfin.domain.playback.rule.SleepTimerOption
 import dev.jdtech.jellyfin.film.presentation.season.SeasonState
 import dev.jdtech.jellyfin.film.presentation.season.SeasonViewModel
 import dev.jdtech.jellyfin.player.local.PlaybackSessionStore
@@ -75,15 +75,16 @@ import dev.jdtech.jellyfin.player.local.presentation.PlayerViewModel
 import dev.jdtech.jellyfin.player.local.presentation.toSections
 import dev.jdtech.jellyfin.presentation.player.ChapterListDialogFragment
 import dev.jdtech.jellyfin.presentation.player.PlayerEpisodeSheet
-import dev.jdtech.jellyfin.presentation.player.PlayerQualityPicker
+import dev.jdtech.jellyfin.presentation.player.PlayerOption
+import dev.jdtech.jellyfin.presentation.player.PlayerOptionChoices
+import dev.jdtech.jellyfin.presentation.player.PlayerOptionSlider
+import dev.jdtech.jellyfin.presentation.player.PlayerOptionsSheet
 import dev.jdtech.jellyfin.presentation.player.PlayerUpNextCard
-import dev.jdtech.jellyfin.presentation.player.SleepTimerDialogFragment
-import dev.jdtech.jellyfin.presentation.player.SpeedSelectionDialogFragment
 import dev.jdtech.jellyfin.presentation.player.StillWatchingDialogFragment
 import dev.jdtech.jellyfin.presentation.player.SubtitleSyncDialogFragment
-import dev.jdtech.jellyfin.presentation.player.TrackSelectionDialogFragment
 import dev.jdtech.jellyfin.presentation.theme.FindroidTheme
 import dev.jdtech.jellyfin.settings.domain.AppPreferences
+import dev.jdtech.jellyfin.settings.domain.VideoQualities
 import dev.jdtech.jellyfin.utils.PlayerGestureHelper
 import dev.jdtech.jellyfin.utils.PreviewScrubListener
 import dev.jdtech.jellyfin.utils.SegmentTimeBar
@@ -95,7 +96,7 @@ import timber.log.Timber
 
 var isControlsLocked: Boolean = false
 
-private const val QUALITY_PICKER_OPEN = "qualityPickerOpen"
+private const val OPTIONS_SHEET_OPEN = "optionsSheetOpen"
 
 @AndroidEntryPoint
 class PlayerActivity : BasePlayerActivity() {
@@ -118,13 +119,6 @@ class PlayerActivity : BasePlayerActivity() {
     private lateinit var skipSegmentButton: Button
 
     private var stillWatchingDialog: StillWatchingDialogFragment? = null
-    private var qualityPickerOpen by mutableStateOf(false)
-    private lateinit var qualityPicker: ComposeView
-    private var restoreFocusAfterQualityPicker: () -> Unit = {}
-    private val qualityPickerBackCallback =
-        object : OnBackPressedCallback(false) {
-            override fun handleOnBackPressed() = dismissQualityPicker()
-        }
 
     /** CE (R8): locks or unlocks the controls as their buttons do. Set in [onCreate]. */
     private var toggleLock: () -> Unit = {}
@@ -355,6 +349,26 @@ class PlayerActivity : BasePlayerActivity() {
     private lateinit var episodesSpace: Space
 
     /**
+     * CE: the player options sheet (quality, speed, audio, subtitles). Its content is set up the
+     * first time it opens, as the episode sheet's is.
+     */
+    private val optionsSheetVisible = MutableTransitionState(false)
+    private var optionsSheetComposed = false
+    private lateinit var optionsButton: ImageButton
+
+    /** Back, and Escape, closes the options sheet before it leaves the player. */
+    private val optionsSheetBackCallback =
+        object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() = closeOptionsSheet()
+        }
+
+    /** The speeds the options sheet offers, as the speed dialog listed them. */
+    private val playerSpeeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+
+    /** A speed as the options sheet writes it: `1x`, `1.25x`. */
+    private fun speedLabel(speed: Float): String = "${speed}x".replace(".0x", "x")
+
+    /**
      * CE (#272): the "Up next" card may show: not in picture-in-picture, where it would cover the
      * small window, nor with the controls locked, where its buttons would get round the lock.
      */
@@ -393,6 +407,7 @@ class PlayerActivity : BasePlayerActivity() {
         val item = viewModel.uiState.value.currentItem ?: return
         val seasonId = item.seasonId ?: return
         if (isControlsLocked || isInPictureInPictureMode) return
+        closeOptionsSheet(animate = false)
         if (seasonViewModel.shouldReload(seasonId)) {
             seasonViewModel.loadSeason(seasonId = seasonId, seriesId = item.seriesId)
         }
@@ -474,6 +489,165 @@ class PlayerActivity : BasePlayerActivity() {
         updateControlsUnderEpisodeSheet(animate)
         // CE (#588): focus goes back where it came from, not to whatever Android finds first.
         if (hadFocus && !episodesButton.requestFocus()) parkFocusOnPlayerView(force = true)
+    }
+
+    /**
+     * CE: opens the player options sheet: quality, speed, audio track and subtitle track in one
+     * place, instead of a dialog each. The episode sheet and it never show at once.
+     */
+    private fun openOptionsSheet() {
+        if (isControlsLocked || isInPictureInPictureMode) return
+        closeEpisodeSheet(animate = false)
+        if (!optionsSheetComposed) {
+            optionsSheetComposed = true
+            binding.playerOptionsSheet.setContent {
+                FindroidTheme(darkTheme = true) {
+                    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                    // Read again on each track change: a pick only plays once the player's tracks
+                    // change, and the next item's tracks come after its id.
+                    val tracksVersion by viewModel.tracksVersion.collectAsStateWithLifecycle()
+
+                    val audioChoices =
+                        remember(tracksVersion, uiState.currentItemId) {
+                            viewModel.trackChoices(C.TRACK_TYPE_AUDIO)
+                        }
+                    val subtitleChoices =
+                        remember(tracksVersion, uiState.currentItemId) {
+                            viewModel.trackChoices(C.TRACK_TYPE_TEXT)
+                        }
+                    val alwaysTranscode = viewModel.isAlwaysTranscodeEnabled
+                    val noneLabel = stringResource(PlayerR.string.none)
+                    val originalLabel =
+                        stringResource(
+                            if (alwaysTranscode) PlayerR.string.video_quality_no_limit
+                            else PlayerR.string.video_quality_original
+                        )
+                    val qualityLabels =
+                        VideoQualities.bitrates.map { rung ->
+                            VideoQualities.label(rung) ?: originalLabel
+                        }
+
+                    // Speed is a plain field on the view model, and the
+                    // tracks' selected index moves only once the player has switched: the sheet
+                    // keeps its own copy, seeded each time it opens and when the tracks change.
+                    var speed by remember { mutableFloatStateOf(1f) }
+                    val bitrate by viewModel.selectedBitrate.collectAsStateWithLifecycle()
+                    var audio by remember { mutableIntStateOf(-1) }
+                    var subtitle by remember { mutableIntStateOf(-1) }
+                    LaunchedEffect(optionsSheetVisible.targetState) {
+                        if (optionsSheetVisible.targetState) {
+                            speed = viewModel.playbackSpeed
+                            audio = audioChoices.selected
+                            subtitle = subtitleChoices.selected
+                        }
+                    }
+                    LaunchedEffect(tracksVersion, uiState.currentItemId) {
+                        audio = audioChoices.selected
+                        subtitle = subtitleChoices.selected
+                    }
+
+                    PlayerOptionsSheet(
+                        visibleState = optionsSheetVisible,
+                        title = stringResource(PlayerR.string.ce_player_options),
+                        nowPlaying = viewModel::nowPlaying,
+                        sections =
+                            listOf(
+                                PlayerOptionChoices(
+                                    title =
+                                        stringResource(
+                                            if (alwaysTranscode) {
+                                                PlayerR.string.select_transcode_quality
+                                            } else {
+                                                PlayerR.string.select_video_quality
+                                            }
+                                        ),
+                                    summary =
+                                        qualityLabels.getOrNull(
+                                            VideoQualities.bitrates.indexOf(bitrate)
+                                        ) ?: originalLabel,
+                                    options =
+                                        VideoQualities.bitrates.mapIndexed { index, rung ->
+                                            PlayerOption(
+                                                label = qualityLabels[index],
+                                                selected = rung == bitrate,
+                                            )
+                                        },
+                                    onOptionClick = { index ->
+                                        val rung = VideoQualities.bitrates[index]
+                                        viewModel.selectMaxBitrate(rung)
+                                    },
+                                ),
+                                PlayerOptionSlider(
+                                    title = stringResource(PlayerR.string.select_playback_speed),
+                                    summary = speedLabel(speed),
+                                    labels = playerSpeeds.map(::speedLabel),
+                                    selectedIndex = playerSpeeds.indexOf(speed).coerceAtLeast(0),
+                                    onIndexSelected = { index ->
+                                        speed = playerSpeeds[index]
+                                        viewModel.selectSpeed(speed)
+                                    },
+                                ),
+                                PlayerOptionChoices(
+                                    title = stringResource(PlayerR.string.select_audio_track),
+                                    summary = audioChoices.names.getOrNull(audio) ?: noneLabel,
+                                    options =
+                                        listOf(PlayerOption(noneLabel, audio == -1)) +
+                                            audioChoices.names.mapIndexed { index, name ->
+                                                PlayerOption(name, audio == index)
+                                            },
+                                    onOptionClick = { index ->
+                                        audio = index - 1
+                                        viewModel.switchToTrack(C.TRACK_TYPE_AUDIO, audio)
+                                    },
+                                ),
+                                PlayerOptionChoices(
+                                    title = stringResource(PlayerR.string.select_subtitle_track),
+                                    summary =
+                                        subtitleChoices.names.getOrNull(subtitle) ?: noneLabel,
+                                    options =
+                                        listOf(PlayerOption(noneLabel, subtitle == -1)) +
+                                            subtitleChoices.names.mapIndexed { index, name ->
+                                                PlayerOption(name, subtitle == index)
+                                            },
+                                    onOptionClick = { index ->
+                                        subtitle = index - 1
+                                        viewModel.switchToTrack(C.TRACK_TYPE_TEXT, subtitle)
+                                    },
+                                    action = stringResource(PlayerR.string.ce_subtitle_sync),
+                                    onActionClick = {
+                                        closeOptionsSheet(animate = false)
+                                        SubtitleSyncDialogFragment.newInstance()
+                                            .show(supportFragmentManager, "subtitlesyncdialog")
+                                    },
+                                ),
+                            ),
+                        onDismiss = { closeOptionsSheet() },
+                        onClosed = { binding.playerOptionsSheet.isVisible = false },
+                    )
+                }
+            }
+        }
+        binding.playerView.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        binding.playerOptionsSheet.isVisible = true
+        optionsSheetVisible.targetState = true
+        optionsSheetBackCallback.isEnabled = true
+        // The controls stay up while the sheet is open.
+        binding.playerView.controllerShowTimeoutMs = 0
+        binding.playerView.showController()
+    }
+
+    /** Closes the options sheet with its fade, or at once when [animate] is false. */
+    private fun closeOptionsSheet(animate: Boolean = true) {
+        if (!optionsSheetBackCallback.isEnabled) return
+        binding.playerView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        optionsSheetBackCallback.isEnabled = false
+        val hadFocus = binding.playerOptionsSheet.hasFocus()
+        optionsSheetVisible.targetState = false
+        if (!animate) binding.playerOptionsSheet.isVisible = false
+        // Restarts the hide timer when the controls are showing.
+        binding.playerView.controllerShowTimeoutMs = controlsHideTimeoutMs
+        if (hadFocus && !optionsButton.requestFocus()) parkFocusOnPlayerView(force = true)
     }
 
     /**
@@ -751,13 +925,7 @@ class PlayerActivity : BasePlayerActivity() {
         val videoNameTextView = binding.playerView.findViewById<TextView>(R.id.video_name)
         val seriesNameTextView = binding.playerView.findViewById<TextView>(R.id.video_series_name)
 
-        val audioButton = binding.playerView.findViewById<ImageButton>(R.id.btn_audio_track)
-        val subtitleButton = binding.playerView.findViewById<ImageButton>(R.id.btn_subtitle)
-        val speedButton = binding.playerView.findViewById<ImageButton>(R.id.btn_speed)
-        val sleepTimerButton = binding.playerView.findViewById<ImageButton>(R.id.btn_sleep_timer)
-        val sleepTimerRemaining =
-            binding.playerView.findViewById<TextView>(R.id.sleep_timer_remaining)
-        val qualityButton = binding.playerView.findViewById<ImageButton>(R.id.btn_quality)
+        optionsButton = binding.playerView.findViewById(R.id.btn_player_options)
         val playbackInfoButton =
             binding.playerView.findViewById<ImageButton>(R.id.btn_playback_info)
         skipSegmentButton = binding.playerView.findViewById(R.id.btn_skip_segment)
@@ -781,6 +949,8 @@ class PlayerActivity : BasePlayerActivity() {
         episodesSpace = binding.playerView.findViewById(R.id.space_episodes)
         controlsHideTimeoutMs = binding.playerView.controllerShowTimeoutMs
         onBackPressedDispatcher.addCallback(this, episodeSheetBackCallback)
+        // Added after the episode sheet's, so it is the one Back closes first.
+        onBackPressedDispatcher.addCallback(this, optionsSheetBackCallback)
 
         // CE (#272): the "Up next" card, over the video whether or not the controls show.
         updateUpNextCardAllowed()
@@ -915,18 +1085,10 @@ class PlayerActivity : BasePlayerActivity() {
 
                             // File Loaded
                             if (fileLoaded) {
-                                audioButton.isEnabled = true
-                                audioButton.imageAlpha = 255
+                                optionsButton.isEnabled = true
+                                optionsButton.imageAlpha = 255
                                 lockButton.isEnabled = true
                                 lockButton.imageAlpha = 255
-                                subtitleButton.isEnabled = true
-                                subtitleButton.imageAlpha = 255
-                                speedButton.isEnabled = true
-                                speedButton.imageAlpha = 255
-                                sleepTimerButton.isEnabled = true
-                                sleepTimerButton.imageAlpha = 255
-                                qualityButton.isEnabled = true
-                                qualityButton.imageAlpha = 255
                                 pipButton.isEnabled = true
                                 pipButton.imageAlpha = 255
                             }
@@ -979,8 +1141,6 @@ class PlayerActivity : BasePlayerActivity() {
                                 // loaded the player stays, and Play retries.
                                 if (event.nothingLoaded) finishPlayback()
                             }
-                            // CE (#298): paused with the controls up, so a tap on play resumes.
-                            is PlayerEvents.SleepTimerFired -> binding.playerView.showController()
                         }
                     }
                 }
@@ -988,29 +1148,6 @@ class PlayerActivity : BasePlayerActivity() {
                 // CE (#272): the skip button gives way to the "Up next" card.
                 launch {
                     viewModel.upNext.collect { updateSkipSegmentButton(viewModel.uiState.value) }
-                }
-
-                // CE (#298): the sleep timer button shows when it runs and how long is left.
-                launch {
-                    val activeTint =
-                        MaterialColors.getColor(
-                            sleepTimerButton,
-                            androidx.appcompat.R.attr.colorPrimary,
-                        )
-                    viewModel.sleepTimerState.collect { state ->
-                        val active = state.option != SleepTimerOption.Off
-                        sleepTimerButton.setImageResource(
-                            if (active) CoreR.drawable.ic_moon_star else CoreR.drawable.ic_moon
-                        )
-                        sleepTimerButton.setColorFilter(if (active) activeTint else Color.WHITE)
-                        val remainingMs = state.remainingMs
-                        sleepTimerRemaining.isVisible = active && remainingMs != null
-                        if (remainingMs != null) {
-                            // Rounded up, so it reads 0:00 only as it pauses.
-                            sleepTimerRemaining.text =
-                                DateUtils.formatElapsedTime((remainingMs + 999) / 1000)
-                        }
-                    }
                 }
 
                 launch {
@@ -1039,23 +1176,11 @@ class PlayerActivity : BasePlayerActivity() {
             }
         }
 
-        audioButton.isEnabled = false
-        audioButton.imageAlpha = 75
+        optionsButton.isEnabled = false
+        optionsButton.imageAlpha = 75
 
         lockButton.isEnabled = false
         lockButton.imageAlpha = 75
-
-        subtitleButton.isEnabled = false
-        subtitleButton.imageAlpha = 75
-
-        speedButton.isEnabled = false
-        speedButton.imageAlpha = 75
-
-        sleepTimerButton.isEnabled = false
-        sleepTimerButton.imageAlpha = 75
-
-        qualityButton.isEnabled = false
-        qualityButton.imageAlpha = 75
 
         if (isPipSupported) {
             pipButton.isEnabled = false
@@ -1066,16 +1191,12 @@ class PlayerActivity : BasePlayerActivity() {
             pipSpace.isVisible = false
         }
 
-        audioButton.setOnClickListener {
-            TrackSelectionDialogFragment.newInstance(C.TRACK_TYPE_AUDIO)
-                .show(supportFragmentManager, "trackselectiondialog")
-        }
-
         val exoPlayerControlView = findViewById<FrameLayout>(R.id.player_controls)
         val lockedLayout = findViewById<FrameLayout>(R.id.locked_player_view)
 
         lockButton.setOnClickListener {
             closeEpisodeSheet(animate = false)
+            closeOptionsSheet(animate = false)
             viewModel.setPlaybackInfoVisible(false)
             exoPlayerControlView.visibility = View.GONE
             lockedLayout.visibility = View.VISIBLE
@@ -1101,19 +1222,6 @@ class PlayerActivity : BasePlayerActivity() {
             else if (lockButton.isEnabled) lockButton.performClick()
         }
 
-        subtitleButton.setOnClickListener {
-            SubtitleSyncDialogFragment.newInstance()
-                .show(supportFragmentManager, "subtitlesyncdialog")
-        }
-
-        speedButton.setOnClickListener {
-            SpeedSelectionDialogFragment().show(supportFragmentManager, "speedselectiondialog")
-        }
-
-        sleepTimerButton.setOnClickListener {
-            SleepTimerDialogFragment().show(supportFragmentManager, "sleeptimerdialog")
-        }
-
         playbackInfoButton.setOnClickListener {
             val visible = !viewModel.uiState.value.playbackInfoVisible
             viewModel.setPlaybackInfoVisible(visible)
@@ -1121,7 +1229,7 @@ class PlayerActivity : BasePlayerActivity() {
         }
         binding.playbackInfoClose.setOnClickListener { viewModel.setPlaybackInfoVisible(false) }
 
-        qualityButton.setOnClickListener { showQualityPicker() }
+        optionsButton.setOnClickListener { openOptionsSheet() }
 
         chaptersButton.setOnClickListener {
             ChapterListDialogFragment().show(supportFragmentManager, "chapterlistdialog")
@@ -1151,71 +1259,13 @@ class PlayerActivity : BasePlayerActivity() {
                 shuffle = shuffle,
             )
         }
-        if (savedInstanceState?.getBoolean(QUALITY_PICKER_OPEN) == true) showQualityPicker()
+        if (savedInstanceState?.getBoolean(OPTIONS_SHEET_OPEN) == true) openOptionsSheet()
         hideSystemUI()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(QUALITY_PICKER_OPEN, qualityPickerOpen)
-    }
-
-    private fun showQualityPicker() {
-        if (qualityPickerOpen || isInPictureInPictureMode) return
-        if (!::qualityPicker.isInitialized) {
-            // #1132: keep the picker's input in the player window as it opens and closes.
-            qualityPicker =
-                ComposeView(this).apply {
-                    isVisible = false
-                    setContent {
-                        if (qualityPickerOpen) {
-                            FindroidTheme(darkTheme = true) {
-                                PlayerQualityPicker(
-                                    selectedBitrate = viewModel.maxBitrate,
-                                    alwaysTranscode = viewModel.isAlwaysTranscodeEnabled,
-                                    nowPlaying = viewModel::nowPlaying,
-                                    onSelect = { bitrate ->
-                                        viewModel.selectMaxBitrate(bitrate)
-                                        dismissQualityPicker()
-                                    },
-                                    onDismiss = ::dismissQualityPicker,
-                                )
-                            }
-                        }
-                    }
-                }
-            addContentView(
-                qualityPicker,
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                ),
-            )
-            onBackPressedDispatcher.addCallback(this, qualityPickerBackCallback)
-        }
-        val previousFocus = currentFocus
-        val focusability = binding.root.descendantFocusability
-        val accessibility = binding.root.importantForAccessibility
-        restoreFocusAfterQualityPicker = {
-            binding.root.descendantFocusability = focusability
-            binding.root.importantForAccessibility = accessibility
-            if (previousFocus?.requestFocus() != true) parkFocusOnPlayerView(force = true)
-        }
-        binding.root.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        binding.root.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        qualityPickerOpen = true
-        qualityPickerBackCallback.isEnabled = true
-        qualityPicker.isVisible = true
-    }
-
-    private fun dismissQualityPicker() {
-        if (!qualityPickerOpen) return
-        qualityPickerOpen = false
-        qualityPickerBackCallback.isEnabled = false
-        qualityPicker.isVisible = false
-        restoreFocusAfterQualityPicker()
-        restoreFocusAfterQualityPicker = {}
+        outState.putBoolean(OPTIONS_SHEET_OPEN, optionsSheetVisible.targetState)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1264,7 +1314,7 @@ class PlayerActivity : BasePlayerActivity() {
             return true
         }
 
-        if (qualityPickerOpen) return false
+        if (optionsSheetVisible.targetState) return false
         if (!down || KeyEvent.isModifierKey(keyCode) || isSystemKey(keyCode)) return false
 
         val playerView = binding.playerView
@@ -1371,7 +1421,7 @@ class PlayerActivity : BasePlayerActivity() {
      * mode), and for the key that ends touch mode it keeps focus itself, so the key goes on.
      */
     private fun keepFocusThroughTouchMode(inTouchMode: Boolean) {
-        if (qualityPickerOpen) return
+        if (optionsSheetVisible.targetState) return
         val playerView = binding.playerView
         if (inTouchMode) {
             if (currentFocus == null) playerView.requestFocus()
@@ -1506,7 +1556,7 @@ class PlayerActivity : BasePlayerActivity() {
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (
             ::binding.isInitialized &&
-                !qualityPickerOpen &&
+                !optionsSheetVisible.targetState &&
                 !isInPictureInPictureMode &&
                 event.isFromSource(InputDevice.SOURCE_MOUSE)
         ) {
@@ -1727,7 +1777,8 @@ class PlayerActivity : BasePlayerActivity() {
         updateEpisodesButton()
         when (isInPictureInPictureMode) {
             true -> {
-                dismissQualityPicker()
+                closeEpisodeSheet(animate = false)
+                closeOptionsSheet(animate = false)
                 viewModel.setPlaybackInfoVisible(false)
                 binding.playerView.useController = false
                 skipSegmentButton.isVisible = false

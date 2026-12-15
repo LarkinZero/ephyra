@@ -52,7 +52,7 @@ class TvResumeOnReturnTest {
     }
 
     @Test
-    fun `the sleep timer firing while away cancels the resume`() {
+    fun `explicit cancellation while away prevents resuming`() {
         leave(playing = true)
         resume.cancel()
 

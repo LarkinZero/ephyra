@@ -2,13 +2,12 @@ package dev.jdtech.jellyfin.domain.playback.rule
 
 /**
  * CE (ADR 0003, P7): what happens when an item ends, in steps: autoplay, the "Up next" card, "Are
- * you still watching?" and the sleep timer. It holds no state of its own; it reads and updates the
- * three trackers the player owns.
+ * you still watching?". It holds no state of its own; it reads and updates the two trackers the
+ * player owns.
  *
  * Each step decides from what is known at that moment and returns what to do next. The caller
  * carries the result out (pause, report, seek, show a card), and awaits the autoplay setting only
- * where a step asks for it, then calls the next step. So a slow server never holds up the sleep
- * timer, and an advance that is not reached is not counted.
+ * where a step asks for it, then calls the next step.
  *
  * The steps keep the player's order of today, row by row, as the table under P7 in ADR 0003 lists
  * it. That includes what looks wrong there ("What PR 11 found"); the tests name those rows. The
@@ -20,18 +19,16 @@ package dev.jdtech.jellyfin.domain.playback.rule
  * @param promptTimeoutSeconds how long the still-watching prompt waits for an answer.
  */
 class EndOfItemSteps(
-    private val sleepTimer: SleepTimer,
     private val upNextCountdown: UpNextCountdown,
     private val stillWatching: StillWatchingTracker,
     private val promptTimeoutSeconds: Int,
 ) {
     /**
-     * The first step at a new end of item [itemId]. The sleep timer comes first, even on the last
-     * item; a cancelled "Up next" card counts only when there is a next item.
+     * The first step at a new end of item [itemId]. A cancelled "Up next" card counts only when
+     * there is a next item.
      */
     fun atEnd(itemId: String?, hasNextItem: Boolean): AtEnd =
         when {
-            sleepTimer.stopsAtEndOfItem -> AtEnd.SleepTimerStops(endedItemId = itemId)
             hasNextItem && upNextCountdown.isCancelled(itemId) -> AtEnd.EndWithoutAdvancing
             hasNextItem -> AtEnd.NeedsAutoPlay(endedItemId = itemId)
             else -> AtEnd.LastItem
@@ -39,8 +36,7 @@ class EndOfItemSteps(
 
     /**
      * After the autoplay setting came in for the item [AtEnd.NeedsAutoPlay] named. [itemId] is the
-     * item that plays now: the user may have moved on during the wait. The sleep timer is not read
-     * again here.
+     * item that plays now: the user may have moved on during the wait.
      */
     fun afterAutoPlay(endedItemId: String?, itemId: String?, autoPlay: Boolean): AfterAutoPlay =
         when {
@@ -80,7 +76,6 @@ class EndOfItemSteps(
                 facts.nextInQueue &&
                 facts.hasNextItem &&
                 !facts.idleOrEnded &&
-                !sleepTimer.stopsAtEndOfItem &&
                 !facts.stillWatchingShown &&
                 !(autoPlay && stillWatching.wouldPromptOnAutoAdvance(wallNowMs))
         return upNextCountdown.update(
@@ -101,7 +96,6 @@ class EndOfItemSteps(
     fun atOutroSkip(target: SkipTarget): OutroSkip =
         when {
             target != SkipTarget.NextItem -> OutroSkip.Skip(target)
-            sleepTimer.stopsAtEndOfItem -> OutroSkip.SleepTimerStops
             else -> OutroSkip.UpdateUpNextFirst
         }
 
@@ -123,23 +117,6 @@ class EndOfItemSteps(
      */
     fun outroTarget(autoPlay: Boolean): SkipTarget =
         SegmentTracker.autoSkipTarget(SkipTarget.NextItem, autoPlay)
-
-    /**
-     * Play was pressed after the sleep timer stopped at the end of [endedItemId]: go on to the next
-     * item, as autoplay would have, unless the user moved to another item or seeked back. The
-     * autoplay setting is not read.
-     */
-    fun resumeAfterSleepTimer(
-        endedItemId: String,
-        itemId: String?,
-        positionMs: Long,
-        durationMs: Long?,
-        hasNextItem: Boolean,
-    ): Boolean =
-        itemId == endedItemId &&
-            durationMs != null &&
-            durationMs - positionMs <= RESUME_END_TOLERANCE_MS &&
-            hasNextItem
 
     /**
      * What the "Up next" step needs to know about the player, read by the caller.
@@ -169,12 +146,6 @@ class EndOfItemSteps(
 
     /** The first step at the end of an item. */
     sealed interface AtEnd {
-        /**
-         * The sleep timer takes the end: fire it and stay paused on the last frame, remember
-         * [endedItemId] for [resumeAfterSleepTimer], and report the pause.
-         */
-        data class SleepTimerStops(val endedItemId: String?) : AtEnd
-
         /** The "Up next" card was cancelled: report the stop and close the player. */
         data object EndWithoutAdvancing : AtEnd
 
@@ -214,12 +185,6 @@ class EndOfItemSteps(
         /** Skip to [target] now. */
         data class Skip(val target: SkipTarget) : OutroSkip
 
-        /**
-         * The sleep timer takes the end: fire it while the outro plays. Unlike [AtEnd], no item is
-         * remembered, and the pause is reported as any pause is.
-         */
-        data object SleepTimerStops : OutroSkip
-
         /** Run [upNext] (with its autoplay wait), then call [afterOutroUpNext]. */
         data object UpdateUpNextFirst : OutroSkip
     }
@@ -234,10 +199,5 @@ class EndOfItemSteps(
 
         /** Await the autoplay setting, then skip to [outroTarget]. */
         data object NeedsAutoPlay : AfterOutroUpNext
-    }
-
-    companion object {
-        /** How close to the end the item must still be for play to go on after the sleep timer. */
-        const val RESUME_END_TOLERANCE_MS = 2_000L
     }
 }

@@ -311,6 +311,14 @@
         android:layout_marginEnd="16dp"
         android:layout_marginBottom="56dp" />
 
+    <!-- CE: the player options sheet (quality, speed, audio, subtitles), over everything
+         else while it is open. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/player_options_sheet"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- CE (R10): the episode sheet, over everything else while it is open. -->
     <androidx.compose.ui.platform.ComposeView
         android:id="@+id/episode_sheet"

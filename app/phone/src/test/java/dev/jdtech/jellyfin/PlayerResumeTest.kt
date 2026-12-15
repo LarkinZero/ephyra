@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 /**
  * #477: with background audio on, the player screen gave back the playWhenReady saved when it was
  * left, although leaving had not paused the player. A pause made in the meantime (the
- * still-watching prompt, the sleep timer, the notification) was undone on return.
+ * still-watching prompt, the notification) was undone on return.
  */
 class PlayerResumeTest {
     @Test

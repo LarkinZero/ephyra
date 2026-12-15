@@ -57,8 +57,6 @@ import dev.jdtech.jellyfin.domain.playback.rule.EndOfItemSteps.UpNextFacts
 import dev.jdtech.jellyfin.domain.playback.rule.SegmentDecision
 import dev.jdtech.jellyfin.domain.playback.rule.SegmentTracker
 import dev.jdtech.jellyfin.domain.playback.rule.SkipTarget
-import dev.jdtech.jellyfin.domain.playback.rule.SleepTimer
-import dev.jdtech.jellyfin.domain.playback.rule.SleepTimerOption
 import dev.jdtech.jellyfin.domain.playback.rule.StillWatchingTracker
 import dev.jdtech.jellyfin.domain.playback.rule.StoredChoice
 import dev.jdtech.jellyfin.domain.playback.rule.TrackCandidate
@@ -282,34 +280,12 @@ constructor(
      */
     val queue: StateFlow<List<Item>> = _queue.asStateFlow()
 
-    /**
-     * CE (#298): the sleep timer, for this player session only. [sleepTimerState] has its setting
-     * and the time until it pauses, updated every second while it runs.
-     */
-    private val sleepTimer = SleepTimer()
-    private var sleepTimerJob: Job? = null
-
     /** CE (#450): waiting for the network after the connection was lost. */
     private val networkRecovery =
         NetworkRecovery(NETWORK_ERROR_CODES) { SystemClock.elapsedRealtime() }
     private var lastNetworkError: PlaybackException? = null
     private var networkWatchJob: Job? = null
     private var networkRetryJob: Job? = null
-
-    /** The item the sleep timer stopped at the end of, until playback resumes. */
-    private var sleepTimerEndedItemId: String? = null
-    private val _sleepTimerState = MutableStateFlow(SleepTimerState(SleepTimerOption.Off, null))
-    val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
-
-    /** The sleep timer choices, with a one-minute one in debuggable builds for testing. */
-    val sleepTimerChoices: List<SleepTimerOption> =
-        SleepTimerOption.choices(debug = device.isDebuggable)
-
-    /**
-     * [remainingMs] is the time until the timer pauses: on the clock for a duration, until the end
-     * of the item (at the current speed) for [SleepTimerOption.EndOfItem], `null` when unknown.
-     */
-    data class SleepTimerState(val option: SleepTimerOption, val remainingMs: Long?)
 
     /**
      * CE (#272): the "Up next" card at the end of an episode, `null` while it is hidden. Updated
@@ -370,8 +346,10 @@ constructor(
      * Bitrate cap in bits per second, 0 = original quality: the one the queue's streams are asked
      * for with. CE (#837): the setting of the network in use ([ResolvePlayback.maxBitrateSetting]).
      */
-    var maxBitrate: Int = 0
-        private set
+    private val _selectedBitrate = MutableStateFlow(0)
+    val selectedBitrate = _selectedBitrate.asStateFlow()
+    val maxBitrate: Int
+        get() = _selectedBitrate.value
 
     var isInPictureInPictureMode: Boolean = false
 
@@ -382,8 +360,8 @@ constructor(
     private var stillWatchingTimeoutJob: Job? = null
 
     /**
-     * CE (ADR 0003, P7): the end of an item in steps, over the sleep timer, the "Up next" countdown
-     * and the still-watching tracker. The view model carries out what each step returns.
+     * CE (ADR 0003, P7): the end of an item in steps, over the "Up next" countdown and the
+     * still-watching tracker. The view model carries out what each step returns.
      */
     private val endOfItem: EndOfItemSteps
 
@@ -645,7 +623,7 @@ constructor(
     init {
         sessionStore.onSessionCreated()
 
-        maxBitrate = resolvePlayback.maxBitrateSetting()
+        _selectedBitrate.value = resolvePlayback.maxBitrateSetting()
 
         // CE: the switch turns the whole prompt off, whatever the thresholds say.
         val enabled = stillWatchingSettings.enabled
@@ -661,8 +639,7 @@ constructor(
         stillWatchingTracker.reset(nowMs = System.currentTimeMillis())
         val promptTimeoutSeconds = stillWatchingSettings.promptTimeoutSeconds.coerceAtLeast(5)
         _uiState.update { it.copy(stillWatchingTimeoutSeconds = promptTimeoutSeconds) }
-        endOfItem =
-            EndOfItemSteps(sleepTimer, upNextCountdown, stillWatchingTracker, promptTimeoutSeconds)
+        endOfItem = EndOfItemSteps(upNextCountdown, stillWatchingTracker, promptTimeoutSeconds)
 
         segmentTracker = segmentTrackerFrom(segmentSettings)
 
@@ -915,8 +892,6 @@ constructor(
 
         _uiState.value.currentTrickplay?.loader?.release()
         _uiState.update { it.copy(currentTrickplay = null) }
-        sleepTimerJob?.cancel()
-        sleepTimer.clear()
         playWhenReady = false
         playbackPosition = 0L
         currentMediaItemIndex = 0
@@ -1043,19 +1018,14 @@ constructor(
         }
 
     /**
-     * An automatic skip. One to the next item is where the item ends: for the sleep timer (#298),
-     * and for the "Up next" card (#272), which counts down instead or ends the item if it was
-     * cancelled.
+     * An automatic skip. One to the next item is where the item ends: for the "Up next" card
+     * (#272), which counts down instead or ends the item if it was cancelled.
      */
     private suspend fun autoSkip(decision: SegmentDecision.AutoSkip) {
         val clearSegment = {
             _uiState.update { it.copy(currentSegment = null, skipButtonInWindow = false) }
         }
         when (val step = endOfItem.atOutroSkip(decision.target)) {
-            OutroSkip.SleepTimerStops -> {
-                clearSegment()
-                fireSleepTimer()
-            }
             OutroSkip.UpdateUpNextFirst -> {
                 val card = updateUpNext()
                 when (
@@ -1107,7 +1077,6 @@ constructor(
         // it played. Only releasePlayer clears this: a finished item stays open until the player
         // closes.
         playbackEvents.onPlaying(newId)
-        if (sleepTimer.onItemChanged(mediaItem?.mediaId)) updateSleepTimerState()
 
         viewModelScope.launch {
             try {
@@ -1233,14 +1202,6 @@ constructor(
                 refreshPlayingSnapshot()
                 val mediaId = player.currentMediaItem?.mediaId
                 when (val step = endOfItem.atEnd(mediaId, player.hasNextMediaItem())) {
-                    // CE (#298): stay paused on the last frame with the player open; play goes on
-                    // from here. Already paused by the end of the item, so the pause in
-                    // fireSleepTimer changes nothing and is not reported by itself (#674).
-                    is AtEnd.SleepTimerStops -> {
-                        sleepTimerEndedItemId = step.endedItemId
-                        fireSleepTimer()
-                        updatePlaybackProgress()
-                    }
                     // CE (#272): "Cancel" on the "Up next" card: stop here, as with autoplay off.
                     AtEnd.EndWithoutAdvancing -> endItemWithoutAdvancing()
                     // Autoplay off: stop and close the player instead of advancing. The await
@@ -1260,11 +1221,11 @@ constructor(
                 }
             }
         } else {
-            // CE (#674): a pause or a resume (by the user, the notification, a headset, the sleep
-            // timer or a lost audio focus) reaches the server now instead of at the next 5 s
+            // CE (#674): a pause or a resume (by the user, the notification, a headset or a lost
+            // audio focus) reaches the server now instead of at the next 5 s
             // tick. A pause in the background had no tick at all. Not on buffering: playWhenReady
             // does not change there. The end of an item is left to the branch above, which
-            // reports it itself (a stop, an advance or the sleep timer's pause).
+            // reports it itself (a stop or an advance).
             updatePlaybackProgress()
         }
     }
@@ -1294,8 +1255,8 @@ constructor(
 
     /**
      * CE (#272): show, count down or hide the "Up next" card for the current position. Only for an
-     * episode with a next item, and never when the end of the item belongs to the sleep timer or to
-     * the still-watching prompt (which wins over the countdown).
+     * episode with a next item, and never when the end of the item belongs to the still-watching
+     * prompt (which wins over the countdown).
      */
     private suspend fun updateUpNext(): UpNextDecision {
         val mediaId = player.currentMediaItem?.mediaId
@@ -1434,81 +1395,6 @@ constructor(
         stillWatchingTimeoutJob?.cancel()
         stillWatchingTimeoutJob = null
         _uiState.update { it.copy(showStillWatching = false) }
-    }
-
-    /** CE (#298): set the sleep timer, from now, or turn it off with [SleepTimerOption.Off]. */
-    fun setSleepTimer(option: SleepTimerOption) {
-        markUserInteraction()
-        Timber.d("Sleep timer set to $option")
-        sleepTimer.set(option, SystemClock.elapsedRealtime(), player.currentMediaItem?.mediaId)
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        updateSleepTimerState()
-        if (option == SleepTimerOption.Off) return
-        sleepTimerJob = viewModelScope.launch {
-            while (sleepTimer.option != SleepTimerOption.Off) {
-                if (sleepTimer.isDue(SystemClock.elapsedRealtime())) {
-                    fireSleepTimer()
-                    break
-                }
-                updateSleepTimerState()
-                delay(SLEEP_TIMER_TICK_MS)
-            }
-        }
-    }
-
-    private fun updateSleepTimerState() {
-        val option = sleepTimer.option
-        val remainingMs =
-            sleepTimer.remainingMs(SystemClock.elapsedRealtime())
-                ?: if (option == SleepTimerOption.EndOfItem) {
-                    val duration = player.duration
-                    if (duration == C.TIME_UNSET || duration <= 0) {
-                        null
-                    } else {
-                        ((duration - player.currentPosition).coerceAtLeast(0L) /
-                                playbackSpeed.coerceAtLeast(0.1f))
-                            .toLong()
-                    }
-                } else {
-                    null
-                }
-        _sleepTimerState.value = SleepTimerState(option, remainingMs)
-    }
-
-    /**
-     * The sleep timer went off: pause, and hold autoplay until the user resumes. The player stays
-     * open on the paused item. The pause is reported by [onPlayWhenReadyChanged] (#674); at the end
-     * of an item, where the player is paused already, its caller reports it.
-     */
-    private fun fireSleepTimer() {
-        Timber.d("Sleep timer fired, pausing")
-        sleepTimer.fire()
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        player.pause()
-        updateSleepTimerState()
-        eventsChannel.trySend(PlayerEvents.SleepTimerFired)
-    }
-
-    /**
-     * Play was pressed after the sleep timer stopped at the end of [endedItemId]: go on to the next
-     * item, as autoplay would have. ExoPlayer does that by itself when play is pressed at the end
-     * of an item; mpv stays on the last frame. A user who seeked back first just plays on.
-     */
-    private fun continueAfterSleepTimerEnd(endedItemId: String) {
-        sleepTimerEndedItemId = null
-        viewModelScope.launch(Dispatchers.Main) {
-            val advance =
-                endOfItem.resumeAfterSleepTimer(
-                    endedItemId = endedItemId,
-                    itemId = player.currentMediaItem?.mediaId,
-                    positionMs = player.currentPosition,
-                    durationMs = player.duration.takeIf { it != C.TIME_UNSET },
-                    hasNextItem = player.hasNextMediaItem(),
-                )
-            if (advance) autoAdvanceToNextItem()
-        }
     }
 
     /**
@@ -2173,7 +2059,7 @@ constructor(
                         )
 
                     override fun showBitrate(bitrate: Int) {
-                        maxBitrate = bitrate
+                        _selectedBitrate.value = bitrate
                     }
 
                     override fun swapIn(rebuilt: List<PlayerItem>) = swapInQueue(rebuilt)
@@ -2426,10 +2312,6 @@ constructor(
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         super.onIsPlayingChanged(isPlaying)
         eventsChannel.trySend(PlayerEvents.IsPlayingChanged(isPlaying))
-        if (isPlaying) {
-            sleepTimer.onResumed()
-            sleepTimerEndedItemId?.let { continueAfterSleepTimerEnd(it) }
-        }
         if (isBackgroundAudioEnabled) sessionStore.onPlayingChanged(isPlaying)
         if (isPlaying && isBackgroundAudioEnabled) startBackgroundProgressReports()
         if (isPlaying) reportPlayingIfToldPaused()
@@ -2510,13 +2392,7 @@ sealed interface PlayerEvents {
                 PlayerError(error, nothingLoaded = currentMediaItem == null)
         }
     }
-
-    /** CE (#298): the sleep timer paused playback. */
-    data object SleepTimerFired : PlayerEvents
 }
-
-/** How often a running sleep timer updates [PlayerViewModel.sleepTimerState] and checks its end. */
-private const val SLEEP_TIMER_TICK_MS = 1_000L
 
 /** CE (#619): the largest subtitle file read for the sync sheet's cues. */
 private const val MAX_SUBTITLE_BYTES = 5L * 1024 * 1024

@@ -61,7 +61,7 @@ abstract class BasePlayerActivity : AppCompatActivity() {
             wasPip = false
         } else {
             // CE (#477): only undo the pause onPause made; a player that played on in the
-            // background may have been paused since (still-watching prompt, sleep timer).
+            // background may have been paused since (still-watching prompt).
             playWhenReadyToRestore(pausesOnLeave, viewModel.playWhenReady)?.let {
                 viewModel.player.playWhenReady = it
             }

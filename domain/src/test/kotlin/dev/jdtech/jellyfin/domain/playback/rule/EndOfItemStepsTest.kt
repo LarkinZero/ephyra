@@ -14,10 +14,9 @@ import org.junit.jupiter.api.Test
 /**
  * [EndOfItemSteps] against the table of today's order under P7 in ADR 0003: one test per row, named
  * by its row (E: the end of an item, C: the prompt confirmed, U: the "Up next" card, O: the outro
- * skip, S: play after the sleep timer). A row that looks wrong today says so in its name.
+ * skip). A row that looks wrong today says so in its name.
  */
 class EndOfItemStepsTest {
-    private val sleepTimer = SleepTimer()
     private val upNext = UpNextCountdown()
 
     // Wall time and the monotonic clock far apart, so a test shows which one a step reads.
@@ -30,7 +29,7 @@ class EndOfItemStepsTest {
     ): Pair<EndOfItemSteps, StillWatchingTracker> {
         val tracker = StillWatchingTracker(autoAdvanceThreshold, inactivityMs)
         tracker.reset(nowMs = wallStart)
-        return EndOfItemSteps(sleepTimer, upNext, tracker, PROMPT_SECONDS) to tracker
+        return EndOfItemSteps(upNext, tracker, PROMPT_SECONDS) to tracker
     }
 
     /** An episode with a next item, 100 s long, at 90 s: inside the card's window. */
@@ -58,35 +57,6 @@ class EndOfItemStepsTest {
         )
 
     // The end of an item: onPlayWhenReadyChanged, then advanceOrAskStillWatching.
-
-    @Test
-    fun `E1 the sleep timer at the end of the item takes the end, without the autoplay wait`() {
-        val (steps, _) = steps()
-        sleepTimer.set(SleepTimerOption.EndOfItem, nowMs = 0L, itemId = "a")
-
-        assertEquals(AtEnd.SleepTimerStops(endedItemId = "a"), steps.atEnd("a", hasNextItem = true))
-    }
-
-    @Test
-    fun `E2 a sleep timer that fired earlier takes the end, on the last item too`() {
-        val (steps, _) = steps()
-        sleepTimer.set(SleepTimerOption.Duration(15), nowMs = 0L, itemId = "a")
-        sleepTimer.fire()
-
-        assertEquals(
-            AtEnd.SleepTimerStops(endedItemId = "a"),
-            steps.atEnd("a", hasNextItem = false),
-        )
-    }
-
-    @Test
-    fun `E3 the sleep timer comes before a cancelled card`() {
-        val (steps, _) = steps()
-        sleepTimer.set(SleepTimerOption.EndOfItem, nowMs = 0L, itemId = "a")
-        upNext.cancel("a")
-
-        assertEquals(AtEnd.SleepTimerStops(endedItemId = "a"), steps.atEnd("a", hasNextItem = true))
-    }
 
     @Test
     fun `E4 a cancelled card ends the item without the autoplay wait`() {
@@ -160,19 +130,6 @@ class EndOfItemStepsTest {
                 steps.afterAutoPlay(ended.endedItemId, itemId = "b", autoPlay = autoPlay),
             )
         }
-    }
-
-    @Test
-    fun `E12 looks wrong - a sleep timer set during a slow answer does not stop the advance`() {
-        val (steps, _) = steps()
-        val ended = steps.atEnd("a", hasNextItem = true) as AtEnd.NeedsAutoPlay
-        sleepTimer.set(SleepTimerOption.EndOfItem, nowMs = 0L, itemId = "a")
-
-        assertEquals(
-            AfterAutoPlay.GoOn,
-            steps.afterAutoPlay(ended.endedItemId, itemId = "a", autoPlay = true),
-        )
-        assertEquals(Advance.Next, steps.advance(true, wallStart, monotonicNow))
     }
 
     @Test
@@ -289,14 +246,6 @@ class EndOfItemStepsTest {
     }
 
     @Test
-    fun `U6 the sleep timer at the end of the item, no card`() {
-        val (steps, _) = steps()
-        sleepTimer.set(SleepTimerOption.EndOfItem, nowMs = 0L, itemId = "a")
-
-        assertEquals(UpNextDecision.Hidden, steps.upNext(facts(), true, wallStart))
-    }
-
-    @Test
     fun `U7 the still-watching prompt on screen, no card`() {
         val (steps, _) = steps()
 
@@ -362,22 +311,13 @@ class EndOfItemStepsTest {
     // The outro skip: updateCurrentSegment's AutoSkip.
 
     @Test
-    fun `O1 a skip to a position is done at once, whatever the sleep timer`() {
+    fun `O1 a skip to a position is done at once`() {
         val (steps, _) = steps()
-        sleepTimer.set(SleepTimerOption.EndOfItem, nowMs = 0L, itemId = "a")
 
         assertEquals(
             OutroSkip.Skip(SkipTarget.SeekTo(30_000L)),
             steps.atOutroSkip(SkipTarget.SeekTo(30_000L)),
         )
-    }
-
-    @Test
-    fun `O2 the sleep timer takes an outro skip to the next item`() {
-        val (steps, _) = steps()
-        sleepTimer.set(SleepTimerOption.EndOfItem, nowMs = 0L, itemId = "a")
-
-        assertEquals(OutroSkip.SleepTimerStops, steps.atOutroSkip(SkipTarget.NextItem))
     }
 
     @Test
@@ -449,43 +389,6 @@ class EndOfItemStepsTest {
 
         assertEquals(SkipTarget.NextItem, steps.outroTarget(autoPlay = true))
         assertEquals(SkipTarget.EndItem, steps.outroTarget(autoPlay = false))
-    }
-
-    // Play after the sleep timer stopped at the end: continueAfterSleepTimerEnd.
-
-    @Test
-    fun `S1 play at the end of the same item goes on to the next one, autoplay unread`() {
-        val (steps, _) = steps()
-
-        assertTrue(steps.resumeAfterSleepTimer("a", "a", 98_000L, 100_000L, hasNextItem = true))
-    }
-
-    @Test
-    fun `S2 play after a seek back of more than two seconds plays on`() {
-        val (steps, _) = steps()
-
-        assertFalse(steps.resumeAfterSleepTimer("a", "a", 97_999L, 100_000L, hasNextItem = true))
-    }
-
-    @Test
-    fun `S3 play on another item plays on`() {
-        val (steps, _) = steps()
-
-        assertFalse(steps.resumeAfterSleepTimer("a", "b", 100_000L, 100_000L, hasNextItem = true))
-    }
-
-    @Test
-    fun `S4 play at the end of the last item plays on`() {
-        val (steps, _) = steps()
-
-        assertFalse(steps.resumeAfterSleepTimer("a", "a", 100_000L, 100_000L, hasNextItem = false))
-    }
-
-    @Test
-    fun `S5 play with an unknown duration plays on`() {
-        val (steps, _) = steps()
-
-        assertFalse(steps.resumeAfterSleepTimer("a", "a", 100_000L, null, hasNextItem = true))
     }
 
     private companion object {

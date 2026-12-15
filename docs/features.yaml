@@ -162,10 +162,11 @@ features:
     title: "\"Up next\" card with a countdown"
     text: At the end of an episode, with Cancel and Play now.
     on: [phone, tablet, tv]
-  - id: sleep-timer
+  - id: player-options
     area: playback
-    title: Sleep timer
-    on: [phone, tablet, tv]
+    title: Playback options in one menu
+    text: Change quality, speed, audio and subtitles while the video plays.
+    on: [phone, tablet]
   - id: background-audio
     area: playback
     title: Background audio

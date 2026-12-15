@@ -32,8 +32,8 @@ import dev.jdtech.jellyfin.player.local.presentation.PlayerViewModel
  * [PlayerAction.JumpToChapter].
  *
  * Implemented as a [DialogFragment] (rather than a Compose bottom sheet) for consistency with the
- * existing [TrackSelectionDialogFragment] and [SpeedSelectionDialogFragment] in this module, which
- * are wired through the same `supportFragmentManager` mechanism.
+ * other player dialogs in this module, which are wired through the same `supportFragmentManager`
+ * mechanism.
  */
 class ChapterListDialogFragment : DialogFragment() {
     private val viewModel: PlayerViewModel
@@ -62,7 +62,7 @@ class ChapterListDialogFragment : DialogFragment() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Fix for hiding the system bars on API < 30 — same dance as TrackSelectionDialogFragment.
+        // Fix for hiding the system bars on API < 30 — same dance as the track dialogs.
         activity?.window?.let {
             WindowCompat.getInsetsController(it, it.decorView).apply {
                 systemBarsBehavior =

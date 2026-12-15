@@ -50,7 +50,7 @@ Both engines are a media3 `Player` to the rest of the app: `MPVPlayer` extends `
 | [AppPreferences.kt](../../settings/src/main/java/dev/jdtech/jellyfin/settings/domain/AppPreferences.kt) | `preferredAudioLanguage`, `preferredSubtitleLanguage`, `subtitle*`, `subtitleOverrideEmbeddedStyles` |
 | [SubtitleStyle.kt](../../core/src/main/java/dev/jdtech/jellyfin/utils/SubtitleStyle.kt) | Settings to ExoPlayer's `CaptionStyleCompat` |
 | [settings/.../subtitle/](../../settings/src/main/java/dev/jdtech/jellyfin/settings/presentation/subtitle/) | `SubtitleStyleViewModel` and its State/Action/Event |
-| Phone [presentation/player/](../../app/phone/src/main/java/dev/jdtech/jellyfin/presentation/player/) | `TrackSelectionDialogFragment`, `SubtitleSyncDialog(Fragment)`; [SubtitleStyleScreen.kt](../../app/phone/src/main/java/dev/jdtech/jellyfin/presentation/settings/SubtitleStyleScreen.kt) |
+| Phone [presentation/player/](../../app/phone/src/main/java/dev/jdtech/jellyfin/presentation/player/) | `PlayerOptionsSheet`, `SubtitleSyncDialog(Fragment)`; [SubtitleStyleScreen.kt](../../app/phone/src/main/java/dev/jdtech/jellyfin/presentation/settings/SubtitleStyleScreen.kt) |
 | TV [ce/presentation/player/](../../app/tv/src/main/java/dev/jdtech/jellyfin/ce/presentation/player/) | `TvSelectionDialog`, `TvSubtitleDialog`, the CC and audio keys in `TvPlayerKeyHandler`. TV has no style screen: the settings list shows the subtitle style group |
 
 ## Rules

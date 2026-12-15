@@ -9,8 +9,8 @@ package dev.jdtech.jellyfin.ce.presentation.player
  * The decision is taken at the first ON_PAUSE since the last ON_RESUME, so a second ON_PAUSE cannot
  * overwrite "was playing" with the pause the screen made itself. Anything else that changes the
  * play state while the app is away (a play/pause from the remote or the media session, the
- * still-watching timeout) or the sleep timer firing cancels the resume: the return then leaves the
- * play state alone and only shows the controls if the player is not playing.
+ * still-watching timeout) cancels the resume: the return then leaves the play state alone and only
+ * shows the controls if the player is not playing.
  */
 internal class TvResumeOnReturn {
 
@@ -53,7 +53,7 @@ internal class TvResumeOnReturn {
         cancel()
     }
 
-    /** Something took over the play state while the app was away (the sleep timer fired). */
+    /** Something took over the play state while the app was away. */
     fun cancel() {
         if (state != null) state = State.CANCELLED
     }
